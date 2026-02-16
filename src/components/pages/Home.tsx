@@ -1,10 +1,14 @@
 import React, { useEffect, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
+import { useVoice } from '../../contexts/VoiceContext'; // 1. Importamos o contexto de voz
 import './Home.css';
 
 const Home: React.FC = () => {
   const [userName, setUserName] = useState<string | null>(null);
   const navigate = useNavigate();
+  
+  // 2. Puxamos o speak (para a IA falar) e o lastTranscript (a última frase ouvida)
+  const { speak, lastTranscript } = useVoice(); 
 
   // Verifica se tem alguém logado ao carregar a página
   useEffect(() => {
@@ -14,16 +18,52 @@ const Home: React.FC = () => {
     }
   }, []);
 
-  // Função de Logout
+  // Função centralizada de Logout
   const handleLogout = () => {
       localStorage.clear(); // Limpa token e dados do navegador
       setUserName(null);
       navigate('/login'); // Redireciona para login
   };
 
+  // 3. LÓGICA DE VOZ EXCLUSIVA DA HOME
+  useEffect(() => {
+    if (!lastTranscript) return;
+
+    // Limpa acentos e letras maiúsculas para facilitar a identificação
+    const fala = lastTranscript.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "");
+
+    console.log("Comando na Home:", fala);
+
+    // Navegação para Agendamento
+    if (fala.includes('agendar') || fala.includes('agendamento')) {
+        speak('Indo para a página de agendamento.');
+        navigate('/agendamento');
+    } 
+    // Navegação para a IA
+    else if (fala.includes('falar com ia') || fala.includes('assistente') || fala.includes('inteligencia')) {
+        speak('Abrindo o assistente virtual.');
+        navigate('/assistente');
+    } 
+    // Navegação para Documentação
+    else if (fala.includes('documentacao') || fala.includes('manuais')) {
+        speak('Abrindo a página de documentação.');
+        navigate('/documentacao');
+    } 
+    // Comando para Deslogar / Sair
+    else if (fala.includes('sair') || fala.includes('desfazer login') || fala.includes('logout')) {
+        speak('Saindo da conta. Até logo!');
+        handleLogout();
+    }
+  }, [lastTranscript, navigate, speak]);
+
   return (
     <div className="home-container">
-        {/* --- BARRA SUPERIOR (HEADER) ATUALIZADO COM PERFIL --- */}
+        {/* Aviso de Acessibilidade Oculto para Leitores de Tela */}
+        <span className="sr-only" aria-live="polite" style={{position: 'absolute', width: '1px', height: '1px', padding: 0, margin: '-1px', overflow: 'hidden', clip: 'rect(0, 0, 0, 0)', whiteSpace: 'nowrap', border: 0}}>
+            Página Inicial. Pressione Control e Espaço para usar o comando de voz. Diga "Agendamento", "Assistente", "Documentação" ou "Sair".
+        </span>
+
+        {/* --- BARRA SUPERIOR (HEADER) --- */}
         <header style={{ padding: '20px', display: 'flex', justifyContent: 'space-between', alignItems: 'center', background: '#fff', borderBottom: '1px solid #eee' }}>
             <div className="logo" style={{fontSize: '1.5rem', fontWeight: 'bold', color: '#004aad'}}>INOVFABLAB</div>
             <div>
@@ -31,7 +71,6 @@ const Home: React.FC = () => {
                     <div style={{ display: 'flex', gap: '15px', alignItems: 'center' }}>
                         <span style={{ color: '#555' }}>
                             Olá, 
-                            {/* Link clicável para o Perfil */}
                             <Link to="/perfil" style={{ 
                                 textDecoration: 'none', 
                                 color: '#004aad', 
@@ -42,7 +81,10 @@ const Home: React.FC = () => {
                             </Link>!
                         </span>
                         <button 
-                            onClick={handleLogout} 
+                            onClick={() => {
+                                speak('Saindo da conta.');
+                                handleLogout();
+                            }} 
                             style={{ 
                                 padding: '8px 12px', 
                                 cursor: 'pointer', 
@@ -66,7 +108,7 @@ const Home: React.FC = () => {
             <h1>Bem-vindo ao INOVFABLAB!</h1>
             <p className="subtitle">O seu espaço para criar, inovar e construir o futuro.</p>
 
-            {/* BOTÕES DE NAVEGAÇÃO (Incluindo Documentação) */}
+            {/* BOTÕES DE NAVEGAÇÃO */}
             <div className="tabs">
                 <Link to="/assistente" className="tab-button active">Falar com IA</Link>
                 <Link to="/agendamento" className="tab-button active">Agendar Uso</Link>
@@ -74,8 +116,6 @@ const Home: React.FC = () => {
                 <Link to="/documentacao" className="tab-button active">Documentação</Link>
                 <Link to="/contato" className="tab-button active">Fale Conosco</Link>
             </div>
-
-            {/* --- CONTEÚDO ORIGINAL RESTAURADO --- */}
             
             <div className="content-box">
                 <h3>O que é o INOVFABLAB?</h3>

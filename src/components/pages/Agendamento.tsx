@@ -1,5 +1,6 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
+import { useVoice } from '../../contexts/VoiceContext'; 
 import './Agendamento.css';
 
 const equipmentList = [
@@ -9,7 +10,6 @@ const equipmentList = [
   "Plotter de Recorte", "Parafusadeira", "Lixadeira Portátil", "Scanner 3D"
 ];
 
-// Gera horários das 08:00 às 22:00 com passo de 5 min
 const generateTimeSlots = () => {
     const slots = [];
     let h = 8, m = 0;
@@ -27,6 +27,11 @@ const allSlots = generateTimeSlots();
 const Agendamento: React.FC = () => {
     const location = useLocation();
     const navigate = useNavigate();
+    
+    const { speak, lastTranscript } = useVoice();
+
+    // A nossa "Gaveta de Memória" inquebrável para o ID do cancelamento
+    const pendingCancelIdRef = useRef<number | null>(null); 
     
     const [equipment, setEquipment] = useState('');
     const [date, setDate] = useState('');
@@ -48,11 +53,18 @@ const Agendamento: React.FC = () => {
         try {
             const res = await fetch(`http://localhost:3000/api/appointments/${userId}`);
             const data = await res.json();
-            setMyAppointments(data);
-        } catch (error) { console.error(error); }
+            
+            const agora = new Date();
+            const agendamentosFiltrados = data.filter((appt: any) => {
+                const dataAppt = new Date(appt.date + 'T' + appt.startTime);
+                return appt.status !== 'Cancelado' && dataAppt >= agora;
+            });
+            setMyAppointments(agendamentosFiltrados);
+        } catch (error) { 
+            console.error("Erro ao buscar agendamentos:", error); 
+        }
     };
 
-    // Calcula duração para mostrar ao usuário
     const getDuration = () => {
         if (!startTime || !endTime) return "";
         const [h1, m1] = startTime.split(':').map(Number);
@@ -64,14 +76,164 @@ const Agendamento: React.FC = () => {
         return `${hours > 0 ? `${hours}h ` : ''}${mins > 0 ? `${mins}min` : ''}`;
     };
 
-    const handleSchedule = async (e: React.FormEvent) => {
-        e.preventDefault();
+    // --- ROBÔ DE CANCELAMENTO ---
+    const handleCancelVoiceAction = async (id: number) => {
+        try {
+            console.log("Iniciando cancelamento real no banco de dados para o ID:", id);
+            const res = await fetch(`http://localhost:3000/api/appointments/${id}/cancel`, { 
+                method: 'PUT',
+                headers: { 'Content-Type': 'application/json' }
+            });
+            if (res.ok) {
+                speak("Agendamento cancelado com sucesso.");
+                const userId = localStorage.getItem('userId');
+                if(userId) fetchAgendamentos(userId); // Recarrega a lista
+                pendingCancelIdRef.current = null; // Limpa a gaveta após o sucesso
+            } else {
+                speak("Erro ao cancelar no servidor.");
+            }
+        } catch (error) {
+            speak("Erro de conexão ao tentar cancelar.");
+        }
+    };
+
+    // --- LÓGICA MÁGICA DE PREENCHIMENTO POR VOZ ---
+    useEffect(() => {
+        if (!lastTranscript) return;
+
+        // 1. FILTRO FONÉTICO MELHORADO: Tira acentos e traduz números por extenso
+        let falaCorrigida = lastTranscript.toLowerCase()
+            .normalize("NFD").replace(/[\u0300-\u036f]/g, "") // Limpa acentos (VITAL!)
+            .replace(/[!?.]/g, "") // Limpa pontuação
+            .replace(/\bum\b/g, "1")   // Traduz "um" para "1"
+            .replace(/\bdois\b/g, "2") // Traduz "dois" para "2"
+            .replace(/\btres\b/g, "3") // Traduz "tres" para "3"
+            .replace(/impressora tres d/g, "impressora 3d")
+            .replace(/bambu labi/g, "bambu lab")
+            .replace(/meia/g, "30") 
+            .trim();
+
+        console.log("Comando reconhecido pela IA:", falaCorrigida);
+
+        // --- PREENCHER EQUIPAMENTO ---
+        if (falaCorrigida.includes('equipamento') || falaCorrigida.includes('maquina')) {
+            const equipFalado = falaCorrigida.replace(/equipamento/g, '').replace(/maquina/g, '').replace(/e o/g, '').replace(/e a/g, '').trim();
+            const equipEncontrado = equipmentList.find(e => 
+                e.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").includes(equipFalado)
+            );
+            
+            if (equipEncontrado) {
+                setEquipment(equipEncontrado);
+                speak(`Equipamento ${equipEncontrado} selecionado. Diga a Data.`);
+            }
+        }
+
+        // --- PREENCHER DATA ---
+        else if (falaCorrigida.includes('data')) {
+            const meses: {[key: string]: string} = {
+                'janeiro': '01', 'fevereiro': '02', 'marco': '03', 'abril': '04',
+                'maio': '05', 'junho': '06', 'julho': '07', 'agosto': '08', 'setembro': '09',
+                'outubro': '10', 'novembro': '11', 'dezembro': '12'
+            };
+
+            let dataLimpa = falaCorrigida.replace('data', '').trim();
+            const regexData = /(\d{1,2})\s+(?:de|do|mes|mes)\s+([a-z]+|\d{1,2})/;
+            const match = dataLimpa.match(regexData);
+
+            if (match) {
+                const dia = match[1].padStart(2, '0');
+                let mesStr = match[2];
+                let mes = meses[mesStr] || mesStr.padStart(2, '0'); 
+                const anoAtual = new Date().getFullYear();
+                setDate(`${anoAtual}-${mes}-${dia}`);
+                speak(`Data preenchida. Diga o horário de Início.`);
+            }
+        }
+
+        // --- PREENCHER HORA DE INÍCIO E TÉRMINO ---
+        else if (falaCorrigida.includes('inicio') || falaCorrigida.includes('comeco')) {
+            const numeros = falaCorrigida.replace(/inicio|comeco/g, '').match(/\d+/g);
+            if (numeros && numeros.length >= 1) {
+                const horaFinal = `${numeros[0].padStart(2, '0')}:${(numeros[1] ? numeros[1] : '00').padStart(2, '0')}`;
+                setStartTime(horaFinal);
+                setEndTime('');
+                speak(`Início às ${horaFinal}. Diga o Término.`);
+            }
+        }
+        else if (falaCorrigida.includes('termino') || falaCorrigida.includes('fim')) {
+            const numeros = falaCorrigida.replace(/termino|fim/g, '').match(/\d+/g);
+            if (numeros && numeros.length >= 1) {
+                const horaFinal = `${numeros[0].padStart(2, '0')}:${(numeros[1] ? numeros[1] : '00').padStart(2, '0')}`;
+                setEndTime(horaFinal);
+                speak(`Término às ${horaFinal}. Diga Confirmar reserva.`);
+            }
+        }
+
+        // --- CONFIRMAR RESERVA ---
+        else if (falaCorrigida.includes('confirmar reserva') || falaCorrigida.includes('confirmar agendamento') || falaCorrigida.includes('salvar')) {
+            handleScheduleVoiceAction();
+        }
+
+        // ==========================================
+        //  SISTEMA DE CANCELAMENTO POR VOZ
+        // ==========================================
+
+        // PASSO 1: Listar
+        else if (falaCorrigida.includes('quais sao meus agendamentos') || falaCorrigida.includes('listar agendamentos')) {
+            if (myAppointments.length === 0) {
+                speak("Você não possui agendamentos ativos.");
+            } else {
+                let listaVoz = `Você tem ${myAppointments.length} agendamentos. `;
+                myAppointments.forEach((appt, index) => {
+                    listaVoz += `Número ${index + 1}: ${appt.equipment}. `;
+                });
+                listaVoz += "Para cancelar, diga 'Cancelar número' seguido do valor.";
+                speak(listaVoz);
+            }
+        }
+
+        // PASSO 2: Selecionar e Guardar o ID na "Gaveta"
+        else if (falaCorrigida.includes('cancelar numero') || falaCorrigida.includes('apagar numero')) {
+            const numeros = falaCorrigida.match(/\d+/g); // Procura dígitos (1, 2, 3...)
+            if (numeros) {
+                const indice = parseInt(numeros[0]) - 1;
+                if (myAppointments[indice]) {
+                    const appt = myAppointments[indice];
+                    pendingCancelIdRef.current = appt.id; // GUARDA AQUI!
+                    console.log("Passo 2 OK! ID guardado na memória:", appt.id);
+                    speak(`Agendamento de ${appt.equipment} selecionado. Diga "Confirmar cancelamento" para apagar.`);
+                } else {
+                    speak("Esse número não está na sua lista.");
+                }
+            } else {
+                speak("Não entendi o número. Diga, por exemplo, 'Cancelar número 1'.");
+            }
+        }
+
+        // PASSO 3: Confirmação Final e Execução
+        else if (falaCorrigida.includes('confirmar cancelamento') || falaCorrigida.includes('pode cancelar') || falaCorrigida.includes('sim cancelar') || falaCorrigida.includes('confirmar')) {
+            console.log("Passo 3 acionado! O ID na memória é:", pendingCancelIdRef.current);
+            
+            if (pendingCancelIdRef.current !== null) {
+                speak("Efetuando o cancelamento...");
+                handleCancelVoiceAction(pendingCancelIdRef.current);
+            } else {
+                speak("Não identifiquei qual é para cancelar. Diga 'Cancelar número' novamente.");
+            }
+        }
+
+    }, [lastTranscript]); // O myAppointments não vai aqui para não entrar em loop
+
+    // --- FUNÇÃO PARA SALVAR VIA VOZ ---
+    const handleScheduleVoiceAction = async () => {
+        if (!equipment || !date || !startTime || !endTime) {
+            return speak('Faltam informações. Certifique-se de preencher o equipamento, data, início e término.');
+        }
+
         const userId = localStorage.getItem('userId');
-        
         if (!userId) {
-            alert("🔒 Faça login para agendar!");
-            navigate('/login');
-            return;
+            speak('Inicie sessão primeiro.');
+            return navigate('/login');
         }
 
         try {
@@ -80,16 +242,23 @@ const Agendamento: React.FC = () => {
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ userId, equipment, date, startTime, endTime })
             });
-            const data = await response.json();
-
+            
             if (response.ok) {
+                speak(`Agendamento confirmado.`);
                 alert(`✅ Agendado com sucesso!`);
                 setEquipment(''); setDate(''); setStartTime(''); setEndTime('');
                 fetchAgendamentos(userId);
             } else {
-                alert(`❌ Erro: ${data.error}`);
+                speak(`Erro ao agendar.`);
             }
-        } catch (error) { alert('Erro de conexão.'); }
+        } catch (error) { 
+            speak('Erro de ligação com o servidor.');
+        }
+    };
+
+    const handleSchedule = (e: React.FormEvent) => {
+        e.preventDefault();
+        handleScheduleVoiceAction();
     };
 
     const handleCancel = async (id: number) => {
@@ -101,14 +270,15 @@ const Agendamento: React.FC = () => {
         } catch (error) { console.error(error); }
     };
 
-    // Filtra horários de término para serem sempre depois do início
     const availableEndSlots = allSlots.filter(slot => !startTime || slot > startTime);
 
     return (
         <div className="container agendamento-page">
-            
+            <span className="sr-only" aria-live="polite">
+                Página de agendamentos. Pressione Control e Espaço para ditar os comandos.
+            </span>
+
             <div className="layout-grid">
-                {/* COLUNA DA ESQUERDA: FORMULÁRIO */}
                 <div className="schedule-card form-card">
                     <div className="schedule-header">
                         <h2>Novo Agendamento</h2>
@@ -126,57 +296,33 @@ const Agendamento: React.FC = () => {
 
                         <div className="form-group">
                             <label>Data de Uso</label>
-                            <input 
-                                type="date" 
-                                value={date} 
-                                min={today} 
-                                onChange={e => setDate(e.target.value)} 
-                                required 
-                                className="styled-input"
-                            />
+                            <input type="date" value={date} min={today} onChange={e => setDate(e.target.value)} required className="styled-input" />
                         </div>
 
                         <div className="time-row">
                             <div className="form-group half">
                                 <label>Início</label>
-                                <select 
-                                    value={startTime} 
-                                    onChange={e => { setStartTime(e.target.value); setEndTime(''); }} 
-                                    required 
-                                    className="styled-input"
-                                >
+                                <select value={startTime} onChange={e => { setStartTime(e.target.value); setEndTime(''); }} required className="styled-input">
                                     <option value="" disabled>--:--</option>
-                                    {/* Remove o último horário (22:00) da lista de início */}
                                     {allSlots.slice(0, -1).map(t => <option key={t} value={t}>{t}</option>)}
                                 </select>
                             </div>
                             <div className="form-group half">
                                 <label>Término</label>
-                                <select 
-                                    value={endTime} 
-                                    onChange={e => setEndTime(e.target.value)} 
-                                    required 
-                                    className="styled-input"
-                                    disabled={!startTime}
-                                >
+                                <select value={endTime} onChange={e => setEndTime(e.target.value)} required className="styled-input" disabled={!startTime}>
                                     <option value="" disabled>--:--</option>
                                     {availableEndSlots.map(t => <option key={t} value={t}>{t}</option>)}
                                 </select>
                             </div>
                         </div>
 
-                        {/* Feedback visual de duração */}
                         {startTime && endTime && (
-                            <div className="duration-badge">
-                                ⏱️ Duração estimada: <strong>{getDuration()}</strong>
-                            </div>
+                            <div className="duration-badge">⏱️ Duração: <strong>{getDuration()}</strong></div>
                         )}
-
                         <button type="submit" className="submit-button">Confirmar Reserva</button>
                     </form>
                 </div>
 
-                {/* COLUNA DA DIREITA: LISTA */}
                 <div className="schedule-card list-card">
                     <div className="schedule-header">
                         <h2>Meus Agendamentos</h2>
@@ -191,20 +337,14 @@ const Agendamento: React.FC = () => {
                         ) : (
                             <ul className="appointment-list">
                                 {myAppointments.map((appt) => (
-                                    <li key={appt.id} className={`appt-item ${appt.status === 'Cancelado' ? 'cancelled' : ''}`}>
+                                    <li key={appt.id} className="appt-item">
                                         <div className="appt-info">
                                             <strong>{appt.equipment}</strong>
                                             <span className="appt-date">{appt.date.split('-').reverse().join('/')}</span>
-                                            <div className="appt-time">
-                                                {appt.startTime} ➝ {appt.endTime}
-                                            </div>
-                                            <span className={`status-tag ${appt.status.toLowerCase()}`}>{appt.status}</span>
+                                            <div className="appt-time">{appt.startTime} ➝ {appt.endTime}</div>
+                                            <span className="status-tag agendado">{appt.status}</span>
                                         </div>
-                                        {appt.status !== 'Cancelado' && (
-                                            <button onClick={() => handleCancel(appt.id)} className="cancel-btn" title="Cancelar">
-                                                ✕
-                                            </button>
-                                        )}
+                                        <button onClick={() => handleCancel(appt.id)} className="cancel-btn" title="Cancelar">✕</button>
                                     </li>
                                 ))}
                             </ul>

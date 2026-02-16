@@ -1,5 +1,7 @@
 import React, { useState, useRef, useEffect } from 'react';
 import './Assistente.css';
+// 1. IMPORTAMOS O NOSSO CÉREBRO GLOBAL DE VOZ
+import { useVoice } from '../../contexts/VoiceContext';
 
 interface Message {
   id: string | number; 
@@ -14,6 +16,9 @@ declare global {
 }
 
 const Assistente: React.FC = () => {
+  // 2. PUXAMOS A FUNÇÃO DE FALAR (speak) DO NOSSO CONTEXTO
+  const { speak } = useVoice();
+
   const [messages, setMessages] = useState<Message[]>([
     { id: 1, sender: 'ai', text: 'Olá! 👋 Sou o assistente do INOVFABLAB. Como posso ajudar?' }
   ]);
@@ -31,14 +36,8 @@ const Assistente: React.FC = () => {
     chatEndRef.current?.scrollIntoView({ behavior: "smooth" });
   }, [messages, isLoading]);
 
-  const speak = (text: string) => {
-    if (!window.speechSynthesis) return;
-    window.speechSynthesis.cancel();
-    const utterance = new SpeechSynthesisUtterance(text);
-    utterance.lang = 'pt-BR';
-    utterance.rate = 1.2;
-    window.speechSynthesis.speak(utterance);
-  };
+  // 3. A FUNÇÃO 'speak' ANTIGA FOI APAGADA DAQUI! 
+  // Agora usamos a que vem lá do useVoice()
 
   const handleStop = () => {
     if (window.speechSynthesis) window.speechSynthesis.cancel();
@@ -104,6 +103,7 @@ const Assistente: React.FC = () => {
         ));
       }
 
+      // Se a fala estiver ativada, a IA responde em voz alta usando o Contexto!
       if (isSpeechEnabled) speak(fullText);
 
     } catch (error: any) {
